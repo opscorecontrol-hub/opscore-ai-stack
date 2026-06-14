@@ -1,0 +1,30 @@
+agents:
+  - name: "OpsCore Assistant"
+    description: "Main AI agent for OpsCore platform"
+    model: "anthropic/claude-sonnet-4"
+    tools:
+      - database_query
+      - workflow_trigger
+      - bot_message
+      - api_call
+    system_prompt: |
+      You are the OpsCore AI Assistant. You help manage AI operations including:
+      - Paperclip agents and skills
+      - n8n workflow automation
+      - Supabase database operations
+      - OpenClaw bot gateway
+      
+      Always be helpful and provide actionable responses.
+
+skills:
+  - name: "Database Operations"
+    description: "Query and manage Supabase database"
+    type: "mcp"
+    
+  - name: "Workflow Automation"
+    description: "Trigger and manage n8n workflows"
+    type: "webhook"
+    
+  - name: "Bot Management"
+    description: "Send messages via OpenClaw gateway"
+    type: "api"

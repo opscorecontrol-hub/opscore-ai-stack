@@ -1,0 +1,178 @@
+# ═══════════════════════════════════════════════════════════════
+# OpsCore — AI Operations Stack
+# Multi-tenant SaaS platform for AI-powered business operations
+# Based on stratoma-ai-stack by sistem-ciler
+# ═════════════════════════════════════════════════════════════
+
+version: "3.8"
+
+services:
+  # ─── PostgreSQL (shared for all services) ───
+  postgres:
+    image: postgres:16-alpine
+    container_name: opscore-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: opscore
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-changeme_secure}
+      POSTGRES_DB: opscore
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U opscore"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─── Paperclip AI Agent Platform ───
+  paperclip:
+    image: ghcr.io/paperclipai/paperclip:latest
+    container_name: opscore-paperclip
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "3100:3100"
+    environment:
+      DATABASE_URL: postgres://opscore:${DB_PASSWORD:-changeme_secure}@postgres:5432/opscore
+      PAPERCLIP_LISTEN_PORT: "3100"
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+      NODE_ENV: production
+    volumes:
+      - paperclip-data:/paperclip
+      - ./paperclip/agents:/paperclip/agents:ro
+      - ./paperclip/skills:/paperclip/skills:ro
+      - ./paperclip/.mcp.json:/paperclip/.mcp.json:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3100/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ─── n8n Workflow Automation ───
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: opscore-n8n
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "5678:5678"
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: opscore
+      DB_POSTGRESDB_USER: opscore
+      DB_POSTGRESDB_PASSWORD: ${DB_PASSWORD:-changeme_secure}
+      N8N_HOST: ${N8N_HOST:-localhost}
+      N8N_PORT: "5678"
+      N8N_PROTOCOL: ${N8N_PROTOCOL:-https}
+      WEBHOOK_URL: ${N8N_WEBHOOK_URL}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-changeme_32_char_key}
+      GENERIC_TIMEZONE: ${TIMEZONE:-Europe/Madrid}
+      N8N_LOG_LEVEL: warn
+    volumes:
+      - n8n-data:/home/node/.n8n
+      - ./n8n/workflows:/workflows:ro
+
+  # ─── Supabase Self-Hosted ───
+  supabase-kong:
+    image: kong:2.8.1
+    container_name: opscore-supabase-kong
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    environment:
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: /var/lib/kong/kong.yml
+      KONG_DNS_ORDER: LAST,A,CNAME
+      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY}
+      SUPABASE_SERVICE_KEY: ${SUPABASE_SERVICE_ROLE_KEY}
+    volumes:
+      - ./supabase/kong.yml:/var/lib/kong/kong.yml:ro
+
+  supabase-auth:
+    image: supabase/gotrue:v2.164.0
+    container_name: opscore-supabase-auth
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      API_EXTERNAL_URL: ${SUPABASE_URL}
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${DB_PASSWORD:-changeme_secure}@postgres:5432/opscore
+      GOTRUE_SITE_URL: ${SITE_URL:-http://localhost:3000}
+      GOTRUE_JWT_SECRET: ${SUPABASE_JWT_SECRET:-your-super-secret-jwt-key-min-32-chars}
+      GOTRUE_JWT_EXP: 3600
+
+  supabase-rest:
+    image: postgrest/postgrest:v12.2.3
+    container_name: opscore-supabase-rest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${DB_PASSWORD:-changeme_secure}@postgres:5432/opscore
+      PGRST_DB_SCHEMAS: public,storage,graphql_public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${SUPABASE_JWT_SECRET:-your-super-secret-jwt-key-min-32-chars}
+      PGRST_DB_USE_LEGACY_GUCS: "false"
+
+  # ─── OpenClaw Bot Gateway ───
+  openclaw:
+    image: node:22-alpine
+    container_name: opscore-openclaw
+    restart: unless-stopped
+    working_dir: /app
+    command: sh -c "npm install -g openclaw && openclaw gateway start --port 18789"
+    ports:
+      - "18789:18789"
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+    volumes:
+      - openclaw-data:/root/.openclaw
+      - ./openclaw/openclaw.json:/root/.openclaw/openclaw.json:ro
+
+  # ─── OpsCore Dashboard (React) ───
+  dashboard:
+    build:
+      context: ./dashboard
+      dockerfile: Dockerfile
+    container_name: opscore-dashboard
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgres://opscore:${DB_PASSWORD:-changeme_secure}@postgres:5432/opscore
+      PAPERCLIP_URL: http://paperclip:3100
+      N8N_URL: http://n8n:5678
+      SUPABASE_URL: http://supabase-kong:8000
+      OPENCLAW_URL: http://openclaw:18789
+      JWT_SECRET: ${JWT_SECRET:-change_this_jwt_secret}
+      NODE_ENV: production
+
+volumes:
+  pgdata:
+  paperclip-data:
+  n8n-data:
+  openclaw-data:
+
+networks:
+  default:
+    name: opscore-network
